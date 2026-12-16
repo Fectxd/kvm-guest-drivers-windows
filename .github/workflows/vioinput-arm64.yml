@@ -1,0 +1,52 @@
+name: Build vioinput ARM64 (test-signed)
+on:
+  push:
+    branches: [utm-vioinput]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build vioinput.sln ARM64 Win11 Release
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat"
+          msbuild vioinput\vioinput.sln /m /p:Configuration="Win11 Release" /p:Platform=ARM64 /p:SignMode=Off /p:EnableInf2cat=false /p:RunApiValidator=false /p:ApiValidator_Enable=false > build.log 2>&1
+          type build.log | findstr /i /c:"error" /c:"Build succeeded"
+          dir /s /b *.sys | findstr /i arm64
+          exit /b 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: build.log
+      - name: Package and test-sign
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = 'pkg/vioinput'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $files = Get-ChildItem -Recurse -Include vioinput.sys,viohidkmdf.sys,vioinput.inf -Path vioinput | Where-Object { $_.FullName -match 'arm64' }
+          $files | ForEach-Object { $_.FullName }
+          if (-not ($files | Where-Object Name -eq 'vioinput.sys')) { throw 'vioinput.sys not built' }
+          $files | ForEach-Object { Copy-Item $_.FullName $out -Force }
+          if (-not (Test-Path "$out/vioinput.inf")) {
+            $inx = Get-ChildItem -Recurse -Filter vioinput.inx vioinput | Select-Object -First 1
+            throw "vioinput.inf not produced (inx at $($inx.FullName))"
+          }
+          $kits = 'C:\Program Files (x86)\Windows Kits\10\bin'
+          $ver = (Get-ChildItem $kits -Directory | Where-Object Name -like '10.*' | Sort-Object Name | Select-Object -Last 1).Name
+          $env:PATH = "$kits\$ver\x86;$kits\$ver\x64;$env:PATH"
+          inf2cat /uselocaltime /driver:$out /os:Server10_ARM64
+          if ($LASTEXITCODE) { throw 'inf2cat failed' }
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=vioinput utm test' -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddYears(5)
+          Export-Certificate -Cert $cert -FilePath "pkg/vioinput-utm-test.cer" | Out-Null
+          Get-ChildItem $out -Include *.sys,*.cat -Recurse | ForEach-Object {
+            signtool sign /fd sha256 /sha1 $cert.Thumbprint $_.FullName
+            if ($LASTEXITCODE) { throw "signtool failed on $_" }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vioinput-arm64-testsigned
+          path: pkg
