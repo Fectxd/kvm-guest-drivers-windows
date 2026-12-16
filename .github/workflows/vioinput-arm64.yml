@@ -27,6 +27,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $out = 'pkg/vioinput'
           New-Item -ItemType Directory -Force $out | Out-Null
+          Get-ChildItem -Recurse -Include vioinput.pdb -Path vioinput | Where-Object { $_.FullName -match 'arm64' } | Select-Object -First 1 | Copy-Item -Destination pkg/ -Force
           $files = Get-ChildItem -Recurse -Include vioinput.sys,viohidkmdf.sys,vioinput.inf -Path vioinput | Where-Object { $_.FullName -match 'arm64' }
           $files | ForEach-Object { $_.FullName }
           if (-not ($files | Where-Object Name -eq 'vioinput.sys')) { throw 'vioinput.sys not built' }
